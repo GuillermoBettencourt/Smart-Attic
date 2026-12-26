@@ -1,39 +1,28 @@
+"""Raspberry Pi 1: sends DHT11 readings to the server every 10 seconds."""
 import time
-import board
+
 import adafruit_dht
+import board
 import requests
-import sys
 
-address = "http://192.168.139.248:5000/"
-errorMessage = ""
-th_sensor = adafruit_dht.DHT11(board.D17)
+import config
 
-def postError(errorMessage):
-    print(errorMessage)
-    #response = requests.post(address + "error", json = {"error": errorMessage})
-    #print(response.json())
+sensor = adafruit_dht.DHT11(board.D17)
 
 while True:
     try:
-        temperature = th_sensor.temperature
-        humidity = th_sensor.humidity
-
-        if temperature is not None and humidity is not None:
-            print("Temp: {}*C    Humidity: {}% ".format(temperature, humidity))
-            th_data = {"temperature": temperature, "humidity": humidity}
-            response = requests.post(address + "th_data", json = th_data)
-            print(response.json())
-
-        else:
-            errorMessage = "Error: Not able to get readings from sensor"
-            postError(errorMessage)
-
-    except (Exception, RuntimeError) as error:
-        errorMessage = error.args[0]
-        postError(errorMessage)
-        python = sys.executable
-        time.sleep(2.0)
-        #os.execl(python, python, *sys.argv)
-        continue
-    
-    time.sleep(10.0)
+        temperature, humidity = sensor.temperature, sensor.humidity
+        if temperature is None or humidity is None:
+            raise RuntimeError("no reading from sensor")
+        response = requests.post(
+            f"{config.SERVER_URL}/th_data",
+            json={"temperature": temperature, "humidity": humidity},
+            timeout=5,
+        )
+        response.raise_for_status()
+        print(f"Sent {temperature} °C, {humidity} %")
+        time.sleep(10)
+    except (RuntimeError, requests.RequestException) as error:
+        # The DHT11 often misses a read; just try again
+        print(f"Retrying: {error}")
+        time.sleep(2)

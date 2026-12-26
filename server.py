@@ -1,90 +1,127 @@
-from flask import Flask, request, jsonify, render_template
-from email_sender import send_email_temperature_alert, send_email_humidity_alert, send_email_intruder_alert
-from temperature_humidity_to_json import add_metric
+"""Smart Attic web server: receives sensor data and serves the dashboard."""
+import argparse
+import logging
+import math
+import shutil
+import tempfile
 from datetime import datetime
+from pathlib import Path
 
-import os
-import base64
-app = Flask(__name__)
+from flask import Flask, jsonify, render_template, request, send_from_directory
 
-MAX_TEMPERATURE = 30
-MIN_TEMPERATURE = 10
-MAX_HUMIDITY = 60
-MIN_HUMIDITY = 30 
+import config
+from email_sender import Alerter
+from temperature_humidity_to_json import ReadingStore
 
-imageDirectory = 'replace with your desired image directory path'
-temperature = ""
-humidity = ""
-image = None
-security_is_enabled = True
+WINDOW_MINUTES = 30
+MAX_CAPTURES_SHOWN = 12
+UNITS = {"temperature": "°C", "humidity": "%"}
 
-@app.route('/')
-def home():
-    return render_template('index.html')
 
-@app.route('/get_th_data')
-def get_th_data():
-    global temperature
-    global humidity
-    return jsonify({'temperature': temperature, 'humidity': humidity})
+def is_number(value):
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value))
 
-@app.route('/get_images')
-def get_images():
-    images = []
-    directoryImages = sorted(os.listdir(imageDirectory))
-    directoryImages.reverse()
-    for filename in directoryImages:
-        if filename.endswith('.jpg') or filename.endswith('.png'):
-            with open(os.path.join(imageDirectory, filename), 'rb') as f:
-                data = f.read()
-                encoded_image = base64.b64encode(data).decode('utf-8')
-                images.append({'name': filename, 'data': encoded_image})
-    return jsonify({'images': images})
 
-@app.route('/enable_security')
-def enable_security():
-    global security_is_enabled
-    security_is_enabled = not security_is_enabled
-    message = "Notifications are now on" if security_is_enabled else "Notifications are now off" 
-    print(message)
-    return jsonify({'isEnabled': security_is_enabled})
+def create_app(data_dir=config.DATA_DIR, demo=False):
+    app = Flask(__name__)
+    app.config["MAX_CONTENT_LENGTH"] = 10 * 1024 * 1024
 
-@app.route('/get_security_status')
-def get_security_status():
-    global security_is_enabled
-    message = "Security is enabled" if security_is_enabled else "Security is disabled"
-    return jsonify({'isEnabled': security_is_enabled})
+    captures = Path(data_dir).resolve() / "captures"
+    captures.mkdir(parents=True, exist_ok=True)
+    store = ReadingStore(Path(data_dir) / "readings.json")
+    alerter = Alerter(enabled=not demo)
+    security = {"enabled": True}
+    app.extensions["attic"] = {"store": store, "captures": captures,
+                               "security": security}
 
-@app.route('/th_data', methods=['POST'])
-def submit_th_data():
-    global temperature
-    global humidity
-    data = request.get_json()
-    temperature = data['temperature']
-    humidity = data['humidity']
-    add_metric(temperature, humidity)
+    @app.get("/")
+    def home():
+        return render_template("index.html", demo=demo)
 
-    if(security_is_enabled):
-        if(temperature > MAX_TEMPERATURE or temperature < MIN_TEMPERATURE):
-            send_email_temperature_alert(temperature)
-        if(humidity > MAX_HUMIDITY or humidity < MIN_HUMIDITY):
-            send_email_humidity_alert(humidity)
+    @app.get("/api/state")
+    def state():
+        """Everything the dashboard needs, in one request."""
+        files = sorted((f.name for f in captures.iterdir()
+                        if f.suffix in {".jpg", ".svg"}), reverse=True)
+        return jsonify({
+            "securityEnabled": security["enabled"],
+            "limits": config.LIMITS,
+            "windowMinutes": WINDOW_MINUTES,
+            "readings": store.recent(WINDOW_MINUTES),
+            "captures": files[:MAX_CAPTURES_SHOWN],
+        })
 
-    print(f'Temperature: {temperature} | Humidity: {humidity}')
-    return jsonify({'message': 'Temperature and Humidity data received successfully'})
+    @app.get("/captures/<path:name>")
+    def capture(name):
+        return send_from_directory(captures, name)
 
-@app.route('/intruder_detected', methods=['POST'])
-def intruder_detected():
-    if(not security_is_enabled):
-        return jsonify({'message': 'Security is disabled'})
-    global image
-    image = request.files['image']
-    imagePath = imageDirectory + datetime.now().strftime('%Y-%m-%d %H:%M:%S') + '.jpg'
-    image.save(imagePath)
-    send_email_intruder_alert(imagePath)
-    print(f'Image with name {image.filename}, was saved successfully in the image folder')
-    return jsonify({'message': 'Intrusion received successfully'})
+    @app.post("/api/security")
+    def set_security():
+        enabled = (request.get_json(silent=True) or {}).get("enabled")
+        if not isinstance(enabled, bool):
+            return jsonify({"error": "'enabled' must be true or false"}), 400
+        security["enabled"] = enabled
+        return jsonify({"securityEnabled": enabled})
 
-if __name__ == '__main__':
-    app.run(host='192.168.139.248', port=5000, debug=False)
-    #app.run()
+    # --- Called by the Raspberry Pis ---
+
+    @app.get("/get_security_status")
+    def get_security_status():
+        return jsonify({"isEnabled": security["enabled"]})
+
+    @app.post("/th_data")
+    def submit_reading():
+        data = request.get_json(silent=True) or {}
+        reading = {metric: data.get(metric) for metric in config.LIMITS}
+        if not all(is_number(v) for v in reading.values()):
+            return jsonify({"error": "temperature and humidity must be numbers"}), 400
+
+        store.add(**reading)
+        if security["enabled"]:
+            for metric, value in reading.items():
+                low, high = config.LIMITS[metric]
+                if not low <= value <= high:
+                    alerter.alert(metric, f"Unusual {metric} in your attic: "
+                                          f"{value} {UNITS[metric]}")
+        return jsonify({"message": "Reading saved"})
+
+    @app.post("/intruder_detected")
+    def intruder_detected():
+        if not security["enabled"]:
+            return jsonify({"message": "Security is disabled"})
+        image = request.files.get("image")
+        if image is None:
+            return jsonify({"error": "missing 'image' file"}), 400
+        # Never trust the uploaded filename: always generate our own
+        path = captures / f"{datetime.now():%Y-%m-%d_%H-%M-%S}.jpg"
+        image.save(path)
+        alerter.alert("intruder", "Movement was detected in your attic.", photo=path)
+        return jsonify({"message": "Capture saved"})
+
+    return app
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--demo", action="store_true",
+                        help="simulate the sensors and camera; no hardware needed")
+    args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO)
+
+    if args.demo:
+        import demo
+        folder = tempfile.mkdtemp(prefix="smart-attic-")
+        try:
+            app = create_app(folder, demo=True)
+            demo.start(app)
+            app.run(host="127.0.0.1", port=config.PORT)
+        finally:
+            # The simulator may still be writing, so don't fail on leftovers
+            shutil.rmtree(folder, ignore_errors=True)
+    else:
+        create_app().run(host=config.HOST, port=config.PORT)
+
+
+if __name__ == "__main__":
+    main()
