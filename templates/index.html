@@ -1,45 +1,42 @@
 <!DOCTYPE html>
-<html>
-  <head>
-    <meta charset="UTF-8">
-    <title>Smart Attic Dashboard</title>
-    <link rel="stylesheet" type="text/css" href="../static/style.css">
-    <script src="../static/script.js"></script>
-    <script src="../static/d3.min.js"></script>
-  </head>
-  <body onload="init()">
-    <div class="container">
-      <h1>Smart Attic Dashboard</h1>
-      <div id="current-values">
-        <h2>Current Values</h2>
-        <p style="color: #7ab8eb;">Humidity: <span id="humidity"></span> %</p>
-        <p style="color: #cf6c30;">Temperature: <span id="temperature"></span> &deg;C</p>
-        <div>
-          <p>
-            <div>
-              <div style="width: 33%; float: left">
-                <svg style="height: 20px;"></svg>
-              </div>
-              <div style="width: 33%; float: left">
-                <svg style="height: 20px;"></svg>
-              </div>
-            </div>
-            <div>
-              <div style="float: left"><svg id="vi1" height="500" width="900"></svg></div>
-            </div>
-          </p>
-        </div>
-      </div>
-      <div id="image-history">
-        <h2>Intruder History</h2>
-        <div id="security-status">
-          <button id="security-toggle" class="btn">Enable Security</button>
-        </div>
-        <ul id="image-list">
-          <!-- Images will be added here dynamically -->
-        </ul>
-      </div>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Smart Attic</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script src="{{ url_for('static', filename='d3.min.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='script.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Smart Attic</h1>
+      <p id="updated" role="status">Connecting…</p>
     </div>
-    <script src="../static/app.js"></script>
-  </body>
+    <label class="switch">
+      <input type="checkbox" id="security" role="switch" disabled>
+      <span class="track"></span>
+      <span id="security-label">Security</span>
+    </label>
+  </header>
+  {% if demo %}<p class="demo">Demo mode: sensor readings and captures are simulated.</p>{% endif %}
+  <main>
+    <section class="card metric" id="temperature"></section>
+    <section class="card metric" id="humidity"></section>
+    <section class="captures">
+      <h2>Motion captures</h2>
+      <p id="no-captures">Nothing has moved up there yet.</p>
+      <ul id="captures"></ul>
+    </section>
+    <details>
+      <summary>Readings table</summary>
+      <table>
+        <thead><tr><th>Time</th><th>Temperature (°C)</th><th>Humidity (%)</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+    </details>
+  </main>
+</body>
 </html>
