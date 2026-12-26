@@ -1,66 +1,84 @@
-fetch('/get_th_data')
-  .then(response => response.json())
-  .then(data => {
-    document.getElementById('temperature').innerText = data.temperature;
-    document.getElementById('humidity').innerText = data.humidity;
-  });
+const REFRESH_MS = 5000;
 
-fetch('/get_images')
-  .then(response => response.json())
-  .then(data => {
-    const imageList = document.getElementById('image-list');
-    data.images.forEach(image => {
-      const listItem = document.createElement('li');
-      
-      listItem.className = 'image-item';
-      const img = document.createElement('img');
-      img.src = `data:image/png;base64,${image.data}`;
-      img.style.display = 'block'; 
-      img.style.margin = '0 auto'; 
-      img.style.width = '50%'; 
-      imageDate = image.name.replace('.jpg', '');
+const updateTemperature = createMetricCard("#temperature", {
+  title: "Temperature", key: "temperature", unit: "°C", domain: [0, 40],
+});
+const updateHumidity = createMetricCard("#humidity", {
+  title: "Humidity", key: "humidity", unit: "%", domain: [0, 100],
+});
 
-      const text = document.createTextNode(imageDate);
-      const textElement = document.createElement('p');
-      textElement.style.textAlign = 'center'; 
-      textElement.appendChild(text);
+const updated = document.getElementById("updated");
+const security = document.getElementById("security");
+const securityLabel = document.getElementById("security-label");
+let state = null;
 
-      listItem.appendChild(textElement); 
-      listItem.appendChild(img);
+function showSecurity(enabled) {
+  security.checked = enabled;
+  security.disabled = false;
+  securityLabel.textContent = enabled ? "Security on" : "Security off";
+}
 
-      imageList.appendChild(listItem);
+function render() {
+  if (!state) return;
+  updateTemperature(state.readings, state.limits.temperature, state.windowMinutes);
+  updateHumidity(state.readings, state.limits.humidity, state.windowMinutes);
+}
+
+function renderCaptures(names) {
+  document.getElementById("no-captures").hidden = names.length > 0;
+  d3.select("#captures").selectAll("li").data(names, (d) => d).join((enter) => {
+    const item = enter.append("li");
+    // 2023-03-27_15-59-31.jpg -> 2023-03-27 15:59:31
+    const label = (name) => {
+      const [date, time] = name.replace(/\.\w+$/, "").split("_");
+      return `${date} ${time.replaceAll("-", ":")}`;
+    };
+    item.append("img").attr("src", (d) => `/captures/${encodeURIComponent(d)}`)
+      .attr("alt", (d) => `Motion capture from ${label(d)}`);
+    item.append("span").text(label);
+    return item;
+  }).order();
+}
+
+function renderTable(readings) {
+  d3.select("#rows").selectAll("tr").data([...readings].reverse()).join("tr")
+    .selectAll("td")
+    .data((d) => [d3.timeFormat("%H:%M:%S")(d.time), d.temperature, d.humidity])
+    .join("td").text((d) => d);
+}
+
+async function refresh() {
+  try {
+    const response = await fetch("/api/state");
+    if (!response.ok) throw new Error(response.status);
+    state = await response.json();
+    state.readings.forEach((r) => { r.time = new Date(r.time); });
+    showSecurity(state.securityEnabled);
+    render();
+    renderCaptures(state.captures);
+    renderTable(state.readings);
+    updated.textContent = `Updated ${d3.timeFormat("%H:%M:%S")(new Date())}`;
+  } catch {
+    updated.textContent = "Can't reach the server. Retrying…";
+  }
+}
+
+security.addEventListener("change", async () => {
+  const wanted = security.checked;
+  try {
+    const response = await fetch("/api/security", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: wanted }),
     });
-  });
+    if (!response.ok) throw new Error(response.status);
+    showSecurity(wanted);
+  } catch {
+    showSecurity(!wanted);
+    updated.textContent = "Couldn't change security. Try again.";
+  }
+});
 
-  const securityToggle = document.getElementById("security-toggle");
-  // fetch enable security and if it is enabled style it accordingly
-
-  fetch('/get_security_status')
-  .then(response => response.json())
-  .then(data => {
-    let securityIsEnabled = Boolean(data.isEnabled);
-    if (securityIsEnabled) {
-      securityToggle.innerHTML = "Security Enabled";
-      securityToggle.style.backgroundColor = "#27ae60";
-    } else {
-      securityToggle.innerHTML = "Security Disabled";
-      securityToggle.style.backgroundColor = "#e74c3c";
-    }
-    
-  });
-
-  securityToggle.addEventListener("click", function() {
-    fetch('/enable_security')
-      .then(response => response.json())
-      .then(data => {
-        let securityIsEnabled = Boolean(data.isEnabled);
-        if (securityIsEnabled) {
-          securityToggle.innerHTML = "Security Enabled";
-          securityToggle.style.backgroundColor = "#27ae60";
-        } else {
-          securityToggle.innerHTML = "Security Disabled";
-          securityToggle.style.backgroundColor = "#e74c3c";
-        }
-        
-      });
-  });
+window.addEventListener("resize", render);
+refresh();
+setInterval(refresh, REFRESH_MS);

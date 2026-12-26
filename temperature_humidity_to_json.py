@@ -1,30 +1,35 @@
+"""Stores sensor readings in a small JSON file."""
 import json
-from datetime import datetime
+import os
+import threading
+from datetime import datetime, timedelta
 
-filename = 'static/data.json'
-filepath = 'replace with the path pointing to your static/data.json directory' + f'/{filename}'
+MAX_READINGS = 5000
 
-def add_metric(temperature, humidity):
-    try:
-        with open(filepath, 'r') as file:
-            data = json.load(file)
-    except FileNotFoundError:
-        data = []
 
-    new_temperature = {
-        'date': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-        'metric': 'Temperature',
-        'value': temperature
-    }
+class ReadingStore:
+    def __init__(self, path):
+        self.path = path
+        self._lock = threading.Lock()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._readings = json.loads(path.read_text()) if path.exists() else []
 
-    new_humidity = {
-        'date': datetime.now().strftime('%Y-%m-%d %H:%M:%S'),
-        'metric': 'Humidity',
-        'value': humidity
-    }
+    def add(self, temperature, humidity, when=None):
+        when = when or datetime.now().astimezone()
+        with self._lock:
+            self._readings.append({
+                "time": when.isoformat(timespec="seconds"),
+                "temperature": temperature,
+                "humidity": humidity,
+            })
+            self._readings = self._readings[-MAX_READINGS:]
+            # Write to a temp file first so a crash can't leave half a file behind
+            temp = self.path.with_suffix(".tmp")
+            temp.write_text(json.dumps(self._readings))
+            os.replace(temp, self.path)
 
-    data.append(new_temperature)
-    data.append(new_humidity)
-
-    with open(filepath, 'w') as file:
-        json.dump(data, file, indent=2)
+    def recent(self, minutes):
+        cutoff = datetime.now().astimezone() - timedelta(minutes=minutes)
+        with self._lock:
+            return [r for r in self._readings
+                    if datetime.fromisoformat(r["time"]) >= cutoff]

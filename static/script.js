@@ -1,278 +1,84 @@
-const margin = { top: 20, right: 150, bottom: 40, left: 40 };
-const width = 900 - margin.left - margin.right;
-const height = 500 - margin.top - margin.bottom;
-const temperature = "Temperature", humidity = "Humidity";
-const tempMin = 10, tempMax = 30;
-const humMin = 30, humMax = 60;
-const minutes = 30;
-const refreshSecs = 10;
-const jsonFile = "../static/data.json";
+// One card per metric: current value, status, and a line chart with its safe range.
+function createMetricCard(selector, { title, key, unit, domain }) {
+  const margin = { top: 12, right: 14, bottom: 24, left: 34 };
+  const height = 220;
+  const formatTime = d3.timeFormat("%H:%M");
+  const formatValue = d3.format(".1f");
 
+  const card = d3.select(selector);
+  card.append("h2").text(title);
+  const reading = card.append("p").attr("class", "reading");
+  const value = reading.append("strong").text("–");
+  reading.append("span").text(` ${unit}`);
+  const status = card.append("p").attr("class", "status");
 
-function init() {
-  createLineGraph("#vi1");
-  window.setInterval(function() {
-    console.log("updating...")
-    updateLineGraph("#vi1")
-  }, refreshSecs * 1000)
-}
+  const plot = card.append("div").attr("class", "plot");
+  const svg = plot.append("svg").attr("height", height).attr("role", "img");
+  const band = svg.append("rect").attr("class", "band");
+  const yAxis = svg.append("g").attr("class", "axis");
+  const xAxis = svg.append("g").attr("class", "axis");
+  const path = svg.append("path").attr("class", "line");
+  const hair = svg.append("line").attr("class", "hair").attr("visibility", "hidden");
+  const dot = svg.append("circle").attr("class", "dot").attr("r", 5).attr("visibility", "hidden");
+  const tip = plot.append("div").attr("class", "tip").attr("hidden", true);
+  const tipValue = tip.append("strong");
+  const tipTime = tip.append("span");
 
-function createLineGraph(id) {
-  const parseDate = d3.timeParse("%Y-%m-%d %H:%M:%S");
-  const formatDate = d3.timeFormat("%H:%M:%S");
+  let points = [], x, y, pointerX = null;
 
-  const svg = d3
-    .select(id)
-    .append("svg")
-      .attr("width", width + margin.left + margin.right)
-      .attr("height", height + margin.top + margin.bottom)
-    .append("g")
-      .attr("id", "gLineGraph")
-      .attr("transform", `translate(${margin.left}, ${margin.top})`)
-  
-  const legend = svg
-  .append('g')
-    .attr('class', 'legend')
-    .attr('transform', `translate(${width - 75}, ${0})`);
-
-  const labels = [
-      {color: '#7ab8eb', label: humidity},
-      {color: '#cf6c30', label: temperature}
-  ];
-  
-  legend.selectAll('rect')
-    .data(labels)
-    .enter()
-    .append('rect')
-    .attr('x', 0)
-    .attr('y', function(d, i) { return i * 20; })
-    .attr('width', 10)
-    .attr('height', 10)
-    .style('fill', function(d) { return d.color; })
-    .attr("stroke", "#999")
-    .attr("stroke-width", 1);
-  
-  legend.selectAll('text')
-    .data(labels)
-    .enter()
-    .append('text')
-    .attr('x', 15)
-    .attr('y', function(d, i) { return i * 20 + 9; })
-    .text(function(d) { return d.label; })
-    .attr("font-size", "12px")
-    .attr("font-family", "sans-serif");
-  
-
-  d3.json(jsonFile).then(function (data) {
-    let lastXMinutes = new Date()
-    lastXMinutes.setMinutes(lastXMinutes.getMinutes() - minutes)
-
-    // only use data from last X minutes
-    data = data.filter(function (elem) {
-      return lastXMinutes <= parseDate(elem.date);
-    });
-
-    // group the data
-    const sumstat = d3.group(data, d => d.metric);
-
-    // Add X axis
-    const x = d3.scaleTime()
-      .domain(d3.extent(data, function(d) { return parseDate(d.date); }))
-      .range([ 0, width ]);
-    svg.append("g")
-      .attr("id", "gXAxis")
-      .attr("transform", `translate(0, ${height})`)
-      .call(d3.axisBottom(x).ticks(5).tickFormat(formatDate));
-    
-    // Add Y axis
-    const y = d3.scaleLinear()
-      .domain([0, 100])
-      .range([ height, 0 ]);
-    svg.append("g")
-      .attr("id", "gYAxis")
-      .call(d3.axisLeft(y));
-
-    // Color palette
-    const color = d3.scaleOrdinal()
-      .range(['#cf6c30','#7ab8eb','#4daf4a','#984ea3','#ff7f00','#ffff33','#a65628','#f781bf','#999999'])
-        
-
-    // Draw the lines
-    svg.selectAll(".line")
-        .data(sumstat)
-        .join("path")
-          .attr("class", "pathValue")
-          .attr("fill", "none")
-          .attr("stroke", function(d){ return color(d[0]) })
-          .attr("stroke-width", 1.5)
-          .attr("d", function(d){
-            return d3.line()
-              .x(function(d) { return x(parseDate(d.date)); })
-              .y(function(d) { return y(d.value); })
-              (d[1])
-          })
-    
-    
-    svg
-    .selectAll("circle.circleValues") 
-    .data(data, (d) => d.metric) 
-    .join("circle")
-      .attr("class", "circleValues itemValue")
-      .attr("cx", (d) => x(parseDate(d.date)))
-      .attr("cy", (d) => y(d.value))
-      .attr("r", 4)
-      .style("fill", (d) => circleColor(d))
-      .on("mouseover", (event, d) => handleMouseOver(d))
-      .on("mouseleave", (event, d) => handleMouseLeave())
-      .append("title")
-      .text((d) => {
-        let symbol;
-        switch (d.metric) {
-          case temperature:
-            symbol = "°C"
-            break
-          case humidity:
-            symbol= "%"
-            break
-        }
-        return `Date: ${d.date}\n${d.metric}: ${d.value} ${symbol}`;
-      });
-  });
-}
-
-function updateLineGraph(id) {
-  const parseDate = d3.timeParse("%Y-%m-%d %H:%M:%S");
-  const formatDate = d3.timeFormat("%H:%M:%S");
-
-  d3.json(jsonFile).then(function (data) {
-    let lastXMinutes = new Date()
-    lastXMinutes.setMinutes(lastXMinutes.getMinutes() - minutes)
-
-    // only use data from last X minutes
-    data = data.filter(function (elem) {
-      return lastXMinutes <= parseDate(elem.date);
-    });
-
-    // group the data
-    const sumstat = d3.group(data, d => d.metric);
-
-    // Select the svg element
-    const svg = d3.select("#gLineGraph");
-
-    // Update X axis
-    const x = d3.scaleTime()
-      .domain(d3.extent(data, function(d) { return parseDate(d.date); }))
-      .range([ 0, width ]);
-    svg.select("#gXAxis")
-      .call(d3.axisBottom(x).ticks(5).tickFormat(formatDate));
-
-    // Update Y axis
-    const y = d3.scaleLinear()
-      .domain([0, 100])
-      .range([ height, 0 ]);
-    svg.select("#gYAxis")
-      .call(d3.axisLeft(y));
-
-    // Color palette
-    const color = d3.scaleOrdinal()
-      .range(['#cf6c30','#7ab8eb','#4daf4a','#984ea3','#ff7f00','#ffff33','#a65628','#f781bf','#999999'])
-
-  // Update the lines
-  svg.selectAll(".pathValue")
-    .data(sumstat)
-    .join("path")
-    .attr("class", "pathValue")
-    .attr("fill", "none")
-    .attr("stroke", function(d){ return color(d[0]); })
-    .attr("stroke-width", 1.5)
-    .attr("d", function(d){
-        return d3.line()
-            .x(function(d) { return x(parseDate(d.date)); })
-            .y(function(d) { return y(d.value); })
-            (d[1]);
-    })
-    .transition()
-    .duration(1000)
-    .attr("d", function(d){
-        return d3.line()
-            .x(function(d) { return x(parseDate(d.date)); })
-            .y(function(d) { return y(d.value); })
-            (d[1]);
-    });
-
-    // Draw the circles
-    svg
-      .selectAll("circle.circleValues")
-      .data(data, (d) => d.metric)
-      .join(
-        (enter) => {
-          circles = enter
-            .append("circle")
-            .attr("class", "circleValues itemValue")
-            .attr("cx", (d) => x(parseDate(d.date)))
-            .attr("cy", (d) => y(d.value))
-            .attr("r", 4)
-            .style("fill", (d) => circleColor(d))
-            .on("mouseover", (event, d) => handleMouseOver(d))
-            .on("mouseleave", (event, d) => handleMouseLeave())
-          circles
-            .transition()
-            .duration(1000)
-          circles
-            .append("title")
-            .text((d) => {
-              let symbol;
-              switch (d.metric) {
-                case temperature:
-                  symbol = "°C"
-                  break
-                case humidity:
-                  symbol= "%"
-                  break
-              }
-              return `Date: ${d.date}\n${d.metric}: ${d.value} ${symbol}`;
-            });
-        },
-        (update) => {
-          update
-            .transition()
-            .duration(1000)
-            .attr("cx", (d) => x(parseDate(d.date)))
-            .attr("cy", (d) => y(d.value))
-            .attr("r", 4)
-        },
-        (exit) => { 
-          exit.remove(); 
-        }
-      )
-  });
-}
-
-function circleColor(d) {
-  let metricMin, metricMax;
-
-  switch (d.metric) {
-    case temperature:
-      metricMin = tempMin;
-      metricMax = tempMax;
-      break
-    case humidity:
-      metricMin = humMin;
-      metricMax = humMax;
-      break
+  function placeMarker() {
+    if (!points.length) return;
+    const hovering = pointerX !== null;
+    const point = hovering
+      ? points[d3.bisector((d) => d.time).center(points, x.invert(pointerX))]
+      : points[points.length - 1];
+    const cx = x(point.time);
+    dot.attr("cx", cx).attr("cy", y(point[key])).attr("visibility", "visible");
+    hair.attr("x1", cx).attr("x2", cx).attr("visibility", hovering ? "visible" : "hidden");
+    tip.attr("hidden", hovering ? null : true);
+    if (hovering) {
+      tipValue.text(`${formatValue(point[key])} ${unit}`);
+      tipTime.text(d3.timeFormat("%H:%M:%S")(point.time));
+      const half = tip.node().offsetWidth / 2;
+      const max = plot.node().clientWidth - half;
+      tip.style("left", `${Math.min(Math.max(cx, half), max)}px`);
+    }
   }
-  
-  return d.value < metricMin || d.value > metricMax ? "red" : "steelblue";
-}
 
-function handleMouseOver(item) {
-  d3.selectAll(".itemValue")
-    .filter(function (d, i) {
-      return d.date == item.date && d.metric == item.metric;
-    })
-    .attr("r", 10)
-}
+  svg.on("pointermove", (event) => { pointerX = d3.pointer(event)[0]; placeMarker(); })
+     .on("pointerleave", () => { pointerX = null; placeMarker(); });
 
-function handleMouseLeave() {
-  d3.selectAll(".itemValue").attr("r", 4);
+  return function update(readings, [low, high], windowMinutes) {
+    points = readings;
+    const latest = points[points.length - 1];
+    const outside = latest && (latest[key] < low || latest[key] > high);
+    value.text(latest ? formatValue(latest[key]) : "–");
+    status
+      .classed("bad", outside)
+      .text(!latest ? "Waiting for the sensor"
+        : outside ? `⚠ Outside the ${low}–${high} ${unit} range`
+        : `✓ Within the ${low}–${high} ${unit} range`);
+
+    const width = plot.node().clientWidth;
+    const right = width - margin.right, bottom = height - margin.bottom;
+    const now = new Date();
+    svg.attr("width", width)
+       .attr("aria-label", `${title}, last ${windowMinutes} minutes`);
+    x = d3.scaleTime([d3.timeMinute.offset(now, -windowMinutes), now], [margin.left, right]);
+    const extent = d3.extent(points, (d) => d[key]);
+    y = d3.scaleLinear([
+      Math.min(domain[0], extent[0] ?? domain[0]),
+      Math.max(domain[1], extent[1] ?? domain[1]),
+    ], [bottom, margin.top]).nice(5);
+
+    band.attr("x", margin.left).attr("width", right - margin.left)
+        .attr("y", y(high)).attr("height", y(low) - y(high));
+    yAxis.attr("transform", `translate(${margin.left},0)`)
+         .call(d3.axisLeft(y).ticks(5).tickSize(-(right - margin.left)));
+    xAxis.attr("transform", `translate(0,${bottom})`)
+         .call(d3.axisBottom(x).ticks(5).tickSize(0).tickPadding(8).tickFormat(formatTime));
+    path.attr("d", d3.line((d) => x(d.time), (d) => y(d[key]))(points));
+    hair.attr("y1", margin.top).attr("y2", bottom);
+    placeMarker();
+  };
 }

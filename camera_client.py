@@ -1,55 +1,49 @@
-from gpiozero import MotionSensor
-
-import urllib.request
-import requests
-import cv2
+"""Raspberry Pi 2: takes a photo with the phone when the motion sensor fires."""
 import time
 
+import cv2
+import requests
+from gpiozero import MotionSensor
 
-IP_ADDRESS_CAMERA = "192.168.139.46"
-PORT_CAMERA = "8080"
-
-IP_ADDRESS_SERVER = "192.168.139.248"
-PORT_SERVER = "5000"
-
-
-intruder_detected_address = f'http://{IP_ADDRESS_SERVER}:{PORT_SERVER}/intruder_detected'
-security_status_address = f'http://{IP_ADDRESS_SERVER}:{PORT_SERVER}/get_security_status'
-
-camera_url = f"http://{IP_ADDRESS_CAMERA}:{PORT_CAMERA}/video"
-activate_flash_url = f"http://{IP_ADDRESS_CAMERA}:{PORT_CAMERA}/enabletorch"
-deactivate_flash_url = f"http://{IP_ADDRESS_CAMERA}:{PORT_CAMERA}/disabletorch"
+import config
 
 
-pir = MotionSensor(12)
-i = 0
+def take_photo():
+    """Turn the phone's flash on, grab one frame, and return it as JPEG bytes."""
+    requests.get(f"{config.CAMERA_URL}/enabletorch", timeout=5)
+    try:
+        time.sleep(0.5)
+        camera = cv2.VideoCapture(f"{config.CAMERA_URL}/video")
+        try:
+            ok, frame = camera.read()
+        finally:
+            camera.release()
+    finally:
+        requests.get(f"{config.CAMERA_URL}/disabletorch", timeout=5)
+    if not ok:
+        raise RuntimeError("image capture failed")
+    return cv2.imencode(".jpg", frame)[1].tobytes()
+
+
+def report_motion():
+    status = requests.get(f"{config.SERVER_URL}/get_security_status", timeout=5)
+    if not status.json()["isEnabled"]:
+        return
+    response = requests.post(
+        f"{config.SERVER_URL}/intruder_detected",
+        files={"image": ("capture.jpg", take_photo(), "image/jpeg")},
+        timeout=15,
+    )
+    print(response.json())
+
+
+sensor = MotionSensor(12)
 
 while True:
-
-    pir.wait_for_motion()
-    print("Motion detected.")
-    security_status = bool(requests.get(security_status_address).json()['isEnabled'])
-    if security_status == True:
-        filename = "/home/pi/Desktop/code/motion_captured" + str(i) + ".jpg"
-
-        urllib.request.urlopen(activate_flash_url)
-        time.sleep(0.5)
-
-        cap = cv2.VideoCapture(camera_url)
-        ret,frame = cap.read()
-        if ret == False:
-            print("Image capture failed.")
-            cap.release()
-            continue
-
-        urllib.request.urlopen(deactivate_flash_url)
-        cv2.imwrite(filename, frame)
-
-        with open(filename, 'rb') as photo:
-            response = requests.post(intruder_detected_address, files={'image': photo})
-            print(response.json())
-            
-        i = i + 1
-        cap.release()   
-    
-    pir.wait_for_no_motion()
+    sensor.wait_for_motion()
+    print("Motion detected")
+    try:
+        report_motion()
+    except (RuntimeError, requests.RequestException) as error:
+        print(f"Could not report motion: {error}")
+    sensor.wait_for_no_motion()

@@ -1,0 +1,6 @@
+# Raspberry Pi clients only
+adafruit-circuitpython-dht
+gpiozero
+opencv-python-headless
+python-dotenv~=1.0
+requests~=2.32
